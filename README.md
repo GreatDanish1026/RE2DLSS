@@ -107,7 +107,7 @@ with it.
   Reconstruction on. **Path tracing quality**: Fast (1 bounce, 1 sample per pixel), Balanced
   (2 bounces, 1 sample), High (2 bounces, 2 samples, default) or Ultra (3, 2); each is its own shader in the game
   and all are recognised. RTX 4090 at 5120x1440, DLSS Quality + Ray Reconstruction + DLSS frame
-  generation 2x, path tracing Balanced: about 130 fps in the police station hall.
+  generation 2x: about 115 fps with path tracing Balanced, 130 with Fast, in the police station hall.
 - **Quick setup** (top of RE2DLSS's menu, above the tabs): Upscaler, Lighting and Frame generation in
   three dropdowns, on the same settings as the detailed controls (frame generation lists the multipliers
   the card reports).
