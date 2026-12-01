@@ -49,6 +49,11 @@ void DrawFrameGenSettings();
 void DrawFrameGenStatus();
 void DrawFrameGenAdvanced();  // DLSS-G object separation, FSR HUD protection
 std::string FrameGenHeadline(bool* warn);
+// The frame generation choice as the settings combo has it: 0 Off, 1-3 DLSS 2x/3x/4x, 4 DLSS Dynamic, 5 FSR 2x.
+int FrameGenChoice();
+void FrameGenSetChoice(int choice);  // same code path as the combo (sets the ini keys too)
+const char* FrameGenChoiceName(int choice);
+int FrameGenQuickChoices(int* ids);  // fills <ids> (room for 7) with the choices to offer, returns the count
 std::string FrameGenDiag();  // inputs tagged / frames without them since the last call, and why
 bool FrameGenEnabled();  // chosen in the settings (it may still wait for a restart)
 // True while frame generation wants each frame's camera.

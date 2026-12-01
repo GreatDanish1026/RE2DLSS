@@ -994,8 +994,33 @@ void StartCapture() {
 
 bool g_keyWasDown = false;
 bool g_captureHotkey = false;  // F10, off unless ReShade.ini [RE2DLSS] CaptureHotkey=1
+// Development: RE2DLSS.ini [RE2DLSS] AutoCaptureFrames=N,M starts a capture N (and M) seconds
+// after the plugin loaded, so a capture can be taken without a key press.
+int g_autoCapture[2] = {0, 0};
+uint64_t g_presents = 0;
 
 void OnPresent(command_queue*, swapchain* sc, const rect*, const rect*, uint32_t, const rect*) {
+    ++g_presents;
+    {  // the output format and colour space (SDR or HDR), logged when they change
+        static uint32_t lastFmt = ~0u, lastCs = ~0u;
+        const resource bb = sc->get_current_back_buffer();
+        const uint32_t fmt = bb.handle ? static_cast<uint32_t>(sc->get_device()->get_resource_desc(bb).texture.format) : 0u;
+        const uint32_t cs = static_cast<uint32_t>(sc->get_color_space());
+        if (fmt != lastFmt || cs != lastCs) {
+            lastFmt = fmt, lastCs = cs;
+            Log("output: back buffer format %u, colour space %u (%s)", fmt, cs,
+                cs == 3 ? "HDR10 PQ" : cs == 2 ? "scRGB HDR" : cs == 4 ? "HDR10 HLG" : cs == 1 ? "SDR" : "unknown");
+        }
+    }
+    const uint64_t secs = (GetTickCount64() - g_loadTick) / 1000;
+    static bool started[2] = {false, false};
+    for (int i = 0; i < 2; ++i)
+        if (g_autoCapture[i] > 0 && !started[i] && secs >= static_cast<uint64_t>(g_autoCapture[i]) &&
+            g_capture.load() == Capture::Idle) {
+            started[i] = true;
+            Log("auto capture %d at %llu s, present %llu", i + 1, secs, g_presents);
+            StartCapture();
+        }
     if (g_capture.load() == Capture::Recording) {
         resource back = sc->get_current_back_buffer();
         {
@@ -1085,6 +1110,12 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             rd_InstallCrashFilter();
             LoadDumpList();
             reshade::get_config_value(nullptr, RD_PRODUCT, "CaptureHotkey", g_captureHotkey);
+            {
+                char buf[64] = "";
+                size_t size = sizeof(buf);
+                if (reshade::get_config_value(nullptr, RD_PRODUCT, "AutoCaptureFrames", buf, &size))
+                    sscanf_s(buf, "%d,%d", &g_autoCapture[0], &g_autoCapture[1]);
+            }
             descriptor_tracking::register_events();
             reshade::register_event<reshade::addon_event::init_resource>(&OnInitResource);
             reshade::register_event<reshade::addon_event::destroy_resource>(&OnDestroyResource);
