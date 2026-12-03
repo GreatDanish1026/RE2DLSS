@@ -66,6 +66,7 @@
 #include "mvfix_cs.h"       // kMvFixCs: mvfix.hlsl (motion vectors without the jitter)
 #include "dlss.hpp"
 #include "fsr.hpp"
+#include "lighting.hpp"
 #include "version.h"
 
 using namespace reshade::api;
@@ -90,6 +91,11 @@ constexpr uint32_t kSharpenPs = 2;            // Sharpness_PS: not used in RE2
 constexpr bool kSharpenOptional = true;
 constexpr uint32_t kFinalCs = 0xa2614017;    // CAS_CS: FidelityFX CAS, stretches (and sharpens) to output size, u0
 constexpr uint32_t kOutputPs = 0x6769b8ed;   // the HUD texture (t0) -> back buffer (RenoDX's HDR output)
+bool IsFinalCs(uint32_t id) { return id == kFinalCs; }
+// With the game's HDR off (re2_config.ini [Display] HDRmode=1 = SDR, 0 = HDR: the key is inverted) the
+// game outputs through ps4c385ccd to an rgba8 back buffer instead (same t0 HUD texture; capture 2026-11-29).
+constexpr uint32_t kOutputPsSdr = 0x4c385ccd;
+bool IsOutputPs(uint32_t id) { return id == kOutputPs || id == kOutputPsSdr; }
 constexpr int kToggleHotkey = VK_F9;
 
 // SceneInfo (cb0 of the TAA and tonemap shaders), as float indices.
@@ -128,6 +134,7 @@ struct Settings {
     // RrDenoiser so everyone moves to it once) picks 1 when the game traces at the render size, else 0.
     // guideView: debug view of one guide (not saved).
     bool rr = false;
+    bool rrPathTracing = true;  // ini RrPathTracing: Ray Reconstruction on REFramework's path tracing
     int rrPreset = 0;
     int rrDenoise = 3;
     int guideView = 0;
@@ -169,6 +176,7 @@ void LoadSettings() {
     reshade::get_config_value(nullptr, RD_PRODUCT, "RrModel", g_set.rrPreset);
     if (g_set.rrPreset != 0 && (g_set.rrPreset < 4 || g_set.rrPreset > 6)) g_set.rrPreset = 0;
     reshade::get_config_value(nullptr, RD_PRODUCT, "RrDenoiser", g_set.rrDenoise);
+    reshade::get_config_value(nullptr, RD_PRODUCT, "RrPathTracing", g_set.rrPathTracing);
     if (g_set.rrDenoise < 0 || g_set.rrDenoise > 3) g_set.rrDenoise = 3;
     reshade::get_config_value(nullptr, RD_PRODUCT, "MotionFix", g_set.mvFix);
     reshade::get_config_value(nullptr, RD_PRODUCT, "FgMotionFix", g_set.fgMvFix);
@@ -883,6 +891,23 @@ constexpr uint32_t kRtBilateral = 0x905f94bf;         // rayTracingBilateralFilt
 constexpr uint32_t kRtTemporalVfx = 0xc67ec41e;       // rayTracingTemporalFilterVFX
 constexpr uint32_t kRtUpscale = 0xe120127f;           // rayTracingUpscale: t2 base colour, t3 normal, t5-t8 signals
 constexpr uint32_t kUpBase = 2, kUpNormal = 3, kUpSignal = 5;  // t5 shY, t6 cocg, t7 specular, t8 VFX specular
+bool IsRtShadeSpecular(uint32_t id) { return id == kRtShadeSpecular; }
+bool IsRtUpscale(uint32_t id) { return id == kRtUpscale; }
+// REFramework's path tracing (Ray Tracing Tweaks, Pure Path Tracing): one compute pass at the render
+// size that reads depth, the G-buffer (t9 base colour rgba8 sRGB, t10 normal/roughness rgb10a2) and the
+// scene's ray tracing buffers, and writes the noisy lit image into the scene colour (u0, r11g11b10f)
+// that the TAA (and so DLSS) takes. The game's own ray tracing chain (and rayTracingUpscale) doesn't
+// run then, so Ray Reconstruction takes its G-buffer from this pass instead (found with a capture,
+// Steam build 11636119, REFramework af1495a5).
+// The pass is a different shader for each bounce count / samples per pixel (RE2DLSS.lua sets them;
+// found with captures, Steam build 11636119): bounce/spp 1/1, 1/2, 2/1, 2/2, 3/1, 3/2.
+constexpr uint32_t kPtLighting[] = {0x2bf17013, 0x0ebf9434, 0x8db2aa44, 0x4794a5db, 0xf49353b4, 0x98292fdc};
+bool IsPtLighting(uint32_t id) {
+    for (uint32_t h : kPtLighting)
+        if (h == id) return true;
+    return false;
+}
+constexpr uint32_t kPtBase = 9, kPtNormal = 10;
 
 const char* const kRrDenoiseNames[] = {"Game's denoiser, Ray Reconstruction on top", "Skip all but the spatial passes",
                                        "Skip all: raw rays (experimental)", "Auto (recommended)"};
@@ -896,7 +921,9 @@ std::mutex g_rtMutex;  // everything in this section
 struct RtState {
     uint64_t signalFrame = UINT64_MAX;  // g_frame when the signals below were seen
     resource signal[4] = {};            // shY, cocg, specular, VFX specular: what replaces the denoised ones
-    uint64_t upscaleFrame = UINT64_MAX;  // g_frame when rayTracingUpscale ran
+    uint64_t upscaleFrame = UINT64_MAX;  // g_frame when rayTracingUpscale ran (or the path tracer)
+    uint64_t gameRtFrame = UINT64_MAX;   // g_frame when the game's own rayTracingUpscale ran
+    bool ptLogged = false;
     resource base = {0}, normal = {0};   // its G-buffer
     uint64_t rrFrame = UINT64_MAX;       // g_frame when Ray Reconstruction last ran
     uint64_t rrFrames = 0, skipped = 0, copied = 0;
@@ -1088,7 +1115,7 @@ bool RtOnDispatch(command_list* cl, ListState& s, uint32_t id) {
         const resource_desc d = dev->get_resource_desc(r);
         *w = d.texture.width, *h = d.texture.height;
     };
-    if (id == kRtShadeSpecular) traced(&g_rt.specW, &g_rt.specH);
+    if (IsRtShadeSpecular(id)) traced(&g_rt.specW, &g_rt.specH);
     if (id == kRtShadeDiffuse) traced(&g_rt.diffW, &g_rt.diffH);
     auto note = [&](int slot, resource r) {
         if (g_rt.signalFrame != frame) {
@@ -1108,8 +1135,37 @@ bool RtOnDispatch(command_list* cl, ListState& s, uint32_t id) {
         default: break;
     }
     const bool skipping = RtSkipping(frame);
-    if (id == kRtUpscale) {
+    // Path tracing: only while the game's own ray tracing chain isn't running (it has its own
+    // G-buffer hand-off at rayTracingUpscale).
+    if (IsPtLighting(id) && g_set.rrPathTracing &&
+        (g_rt.gameRtFrame == UINT64_MAX || g_rt.gameRtFrame + 2 < frame)) {
+        const resource base = ComputeView(dev, s.compute, kPtBase, false);
+        const resource normal = ComputeView(dev, s.compute, kPtNormal, false);
+        if (base.handle && normal.handle) {
+            const resource_desc bd = dev->get_resource_desc(base), nd = dev->get_resource_desc(normal);
+            const bool baseOk = bd.texture.format == format::r8g8b8a8_unorm_srgb || bd.texture.format == format::r8g8b8a8_typeless;
+            const bool normalOk = nd.texture.format == format::r10g10b10a2_unorm || nd.texture.format == format::r10g10b10a2_typeless;
+            if (baseOk && normalOk) {
+                g_rt.upscaleFrame = frame;
+                g_rt.base = base;
+                g_rt.normal = normal;
+                if (!g_rt.ptLogged) {
+                    g_rt.ptLogged = true;
+                    Log("Ray Reconstruction: path tracing found (cs%08x), G-buffer %ux%u", id, bd.texture.width,
+                        bd.texture.height);
+                }
+            } else {
+                static int logged = 0;
+                if (logged++ < 4)
+                    Log("Ray Reconstruction: path tracing pass with an unexpected G-buffer: formats %u, %u",
+                        static_cast<unsigned>(bd.texture.format), static_cast<unsigned>(nd.texture.format));
+            }
+        }
+        return false;
+    }
+    if (IsRtUpscale(id)) {
         g_rt.upscaleFrame = frame;
+        g_rt.gameRtFrame = frame;
         g_rt.base = ComputeView(dev, s.compute, kUpBase, false);
         g_rt.normal = ComputeView(dev, s.compute, kUpNormal, false);
         RtJudgeDensity(dev);  // for the next frame's passes (this frame's have run)
@@ -1836,10 +1892,24 @@ bool OnTaa(command_list* cl, ListState& s) {
         // Ray Reconstruction when the game ray traced this frame (rayTracingUpscale ran).
         std::lock_guard<std::mutex> rtLock(g_rtMutex);
         static float worldToView[16], viewToClip[16];
+        // Switching between DLSS and Ray Reconstruction recreates the feature and drops its history:
+        // RR starts only after the game ray traced 4 frames in a row (it stops at once without them),
+        // and never with raster lighting chosen (the engine can still run stray ray tracing passes).
+        // Once running it rides through up to 30 frames without the pass seen (the engine skips or
+        // reorders it now and then), using the last frame's G-buffer.
+        static uint32_t rtStreak = 0;
+        const bool rrLastFrame = g_rt.rrFrame != UINT64_MAX && g_rt.rrFrame + 1 == g_frame;
+        const bool rtGap = rrLastFrame && g_rt.upscaleFrame != UINT64_MAX && g_rt.upscaleFrame + 30 >= g_frame &&
+                           g_rt.base.handle && g_rt.normal.handle;
+        const bool rtNow = g_rt.upscaleFrame == g_frame || rtGap;
+        rtStreak = g_rt.upscaleFrame == g_frame ? rtStreak + 1 : 0;
         if (g_set.rr) {
             std::string why;
-            if (!dlss::RrAvailable(&why)) g_rt.error = why;
-            else if (g_rt.upscaleFrame != g_frame) g_rt.error = "the game isn't ray tracing (turn on ray-traced reflections)";
+            if (lighting::Get() == lighting::kRaster) g_rt.error = "lighting is set to Raster";
+            else if (!dlss::RrAvailable(&why)) g_rt.error = why;
+            // (one message for both: alternating messages would fill the log)
+            else if (!rtNow || (!rrLastFrame && rtStreak < 4))
+                g_rt.error = "the game isn't ray tracing (turn on ray-traced reflections)";
             else if (!RtMatrices(scene, worldToView, viewToClip)) g_rt.error = "camera matrices not as expected (see the log)";
             else if (RtBuildGuides(cl, depth, scene, renderW, renderH)) {
                 in.rr = true;
@@ -1849,6 +1919,13 @@ bool OnTaa(command_list* cl, ListState& s) {
                 in.normalRoughness = reinterpret_cast<ID3D12Resource*>(g_rt.guide[2].handle);
                 in.worldToView = worldToView;
                 in.viewToClip = viewToClip;
+            }
+        }
+        if (g_set.rr && !in.rr) {
+            static std::string lastWhy;
+            if (g_rt.error != lastWhy) {
+                lastWhy = g_rt.error;
+                Log("Ray Reconstruction not running this frame: %s", lastWhy.c_str());
             }
         }
         ok = dlss::Evaluate(list, in, err);
@@ -2409,7 +2486,7 @@ bool UpscalerOnDispatch(command_list* cl) {
     RunPending(cl, *s, false);
     const uint32_t id = PipelinePs(s->pipe);
     if (RtOnDispatch(cl, *s, id)) return true;  // a skipped ray tracing denoise pass
-    if (id != kFinalCs) return false;
+    if (!IsFinalCs(id)) return false;
     if (g_set.enabled && OnFinalCompute(cl, *s)) return true;
     // The game's CAS runs: the HUD texture (u0) holds the scene after it.
     s->snapTex = ComputeUav(cl->get_device(), s->compute, 0), s->snapState = resource_usage::unordered_access;
@@ -2447,7 +2524,7 @@ bool UpscalerOnDraw(command_list* cl, uint32_t vertices, uint32_t instances) {
         GiveFrameGen(cl, *s);
         return replaced;
     }
-    if (id == kOutputPs) NoteOutputPass(cl, *s, vertices, instances);
+    if (IsOutputPs(id)) NoteOutputPass(cl, *s, vertices, instances);
     if (!g_set.enabled) return false;
     switch (id) {
         case kBloomPs: OnBloom(cl, *s); return false;
@@ -2560,21 +2637,150 @@ std::string UpscalerHeadline(bool* warn) {
     return "Upscaling waits for the game's TAA: keep Anti-Aliasing on TAA (menus don't use it)";
 }
 
+// Ray Reconstruction is DLSS-only and what denoises ray / path traced lighting: switch it on (the
+// checkbox's setting) when that combination is chosen. Returns true when it changed a setting.
+bool EnsureRayReconstruction() {
+    if (!lighting::NeedsRayReconstruction(lighting::Get()) || ResolvedTech() != Tech::Dlss || g_set.rr) return false;
+    g_set.rr = true;
+    Log("Ray Reconstruction setting: on (Quick setup: %s with DLSS)", lighting::kModeNames[lighting::Get()]);
+    return true;
+}
+
+// "Quick setup": upscaler, lighting and frame generation in three dropdowns, built on the same
+// settings and code paths as the detailed controls below. Returns true when g_set changed.
+bool DrawQuickSetup() {
+    bool changed = false;
+    ImGui::SeparatorText("Quick setup");
+
+    // Upscaler: DLSS or FSR (the Settings tab's combo also has Auto, which resolves to one of these).
+    {
+        ImGui::SetNextItemWidth(ControlWidth());
+        static const char* const kUp[] = {"DLSS", "FSR 3.1 / FSR 4"};
+        int cur = ResolvedTech() == Tech::Fsr ? 1 : 0;
+        if (ImGui::Combo("Upscaler##quick", &cur, kUp, 2)) {
+            g_set.upscaler = static_cast<int>(cur == 1 ? Tech::Fsr : Tech::Dlss);
+            Log("Upscaler setting: %s", TechName(g_set.upscaler));
+            EnsureRayReconstruction();
+            changed = true;
+        }
+        Help("DLSS: NVIDIA RTX cards, with Ray Reconstruction for ray / path tracing.\nFSR: AMD's FSR 3.1 / FSR 4, any "
+             "DirectX 12 card; no ray reconstruction.\n\nSwitches right away. (The Settings tab also has Auto.)");
+    }
+
+    // Lighting: path tracing / ray tracing / none, through the lighting back end (REFramework script).
+    {
+        static const lighting::Mode kOrder[] = {lighting::kPathTracing, lighting::kRayTracing, lighting::kRaster};
+        const lighting::Mode now = lighting::Get();
+        // Plain Combo (REFramework's menu bridge has Combo, not BeginCombo/Selectable). "Game's setting"
+        // (ini Lighting=-1, the default) is listed only while it is the current choice.
+        const char* items[4];
+        int count = 0, sel = -1;
+        for (const lighting::Mode m : kOrder) {
+            if (m == now) sel = count;
+            items[count++] = lighting::kModeNames[m];
+        }
+        if (sel < 0) sel = count, items[count++] = "Game's setting";
+        int pick = sel;
+        ImGui::SetNextItemWidth(ControlWidth());
+        if (ImGui::Combo("Lighting##quick", &pick, items, count) && pick != sel && pick < 3) {
+            const lighting::Mode m = kOrder[pick];
+            lighting::Set(m);
+            Log("Lighting setting: %s", lighting::kModeNames[m]);
+            EnsureRayReconstruction();
+            changed = true;
+        }
+        Help("Path tracing: the game's lighting fully path traced.\nRay tracing: the game's own ray traced reflections "
+             "and lighting.\nNo ray tracing: the game's raster lighting.\n\nNeeds REFramework (the bundled "
+             "RE2DLSS.lua applies it). Path and ray tracing are denoised by DLSS Ray Reconstruction, which is "
+             "switched on for you while DLSS upscales.");
+        if (lighting::NeedsRayReconstruction(now) && ResolvedTech() == Tech::Fsr)
+            ImGui::TextColored(kWarn, "FSR has no ray reconstruction: path traced noise is only smoothed by FSR.");
+        // Raster vs the game's ray tracing is the game's own Ray Tracing option (it re-enables the
+        // ray tracing component every frame; fighting that cost ~40%), so say when it disagrees.
+        {
+            uint64_t gameRt, frame;
+            {
+                std::lock_guard<std::mutex> lock(g_rtMutex);
+                gameRt = g_rt.gameRtFrame;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_resMutex);
+                frame = g_frame;
+            }
+            const bool gameTracing = gameRt != UINT64_MAX && gameRt + 30 >= frame;
+            if (now == lighting::kRaster && gameTracing)
+                ImGui::TextColored(kWarn, "The game's own ray tracing is still on: for raster, set Options > Graphics > "
+                                          "Ray Tracing to Off in the game's menu.");
+            if (now == lighting::kRayTracing && !gameTracing && frame > 600)
+                ImGui::TextColored(kWarn, "The game isn't ray tracing: set Options > Graphics > Ray Tracing to On in "
+                                          "the game's menu.");
+        }
+        if (now == lighting::kPathTracing) {
+            const int q = lighting::GetPtQuality();
+            int pick = q;
+            ImGui::SetNextItemWidth(ControlWidth());
+            if (ImGui::Combo("Path tracing quality##quick", &pick, lighting::kPtQualityNames, lighting::kPtQualityCount) &&
+                pick != q)
+                lighting::SetPtQuality(pick), changed = true;
+            Help("Light bounces and samples per pixel for path tracing. More bounces: more light carried between "
+                 "surfaces (bounce light, reflections of lit objects); more samples: less noise. Each step down "
+                 "the list costs GPU time. Switches within a second.");
+        }
+    }
+
+    // Frame generation: Off / DLSS 2x (and the multipliers this GPU reports) / FSR 2x.
+    {
+        int ids[8];
+        const int n = FrameGenQuickChoices(ids);
+        const int cur = FrameGenChoice();
+        const char* names[8];
+        int sel = 0;
+        for (int i = 0; i < n; ++i) {
+            names[i] = FrameGenChoiceName(ids[i]);
+            if (ids[i] == cur) sel = i;
+        }
+        int pick = sel;
+        ImGui::BeginDisabled(!kTsrMapped);
+        ImGui::SetNextItemWidth(ControlWidth());
+        if (ImGui::Combo("Frame generation##quick", &pick, names, n) && pick != sel)
+            FrameGenSetChoice(ids[pick]);  // same path as the Settings tab's combo (ini keys included)
+        ImGui::EndDisabled();
+        Help("DLSS frame generation needs an RTX 40 or 50 series card (3x / 4x / Dynamic appear when the card supports "
+             "them); FSR frame generation works on any DirectX 12 card. Switching it on, or between DLSS and FSR, "
+             "takes a game restart.");
+    }
+
+    // One status line each: upscaler + render resolution, lighting, frame generation.
+    bool warn = false;
+    std::string up = UpscalerHeadline(&warn);
+    if (g_set.enabled) {
+        float rs = 0;
+        char res[64];
+        if (g_set.mode > 0) snprintf(res, sizeof(res), " (render resolution: %s)", kModes[g_set.mode].name);
+        else if (ScriptStatus(&rs)) snprintf(res, sizeof(res), " (render scale %.0f%%)", rs * 100);
+        else res[0] = 0;
+        up += res;
+    }
+    if (warn) ImGui::TextColored(kWarn, "%s", up.c_str());
+    else ImGui::TextUnformatted(up.c_str());
+    ImGui::TextUnformatted((std::string("Lighting: ") + lighting::Status()).c_str());
+    const std::string fg = FrameGenHeadline(&warn);
+    if (warn) ImGui::TextColored(kWarn, "%s", fg.c_str());
+    else ImGui::TextUnformatted(fg.c_str());
+    return changed;
+}
+
 }  // namespace
 
 void UpscalerOverlay() {
     ImGui::TextDisabled(RD_PRODUCT " " RD_VERSION);
-    bool warn = false;
-    const std::string up = UpscalerHeadline(&warn);
-    if (warn) ImGui::TextColored(kWarn, "%s", up.c_str());
-    else ImGui::TextUnformatted(up.c_str());
-    const std::string fg = FrameGenHeadline(&warn);
-    if (warn) ImGui::TextColored(kWarn, "%s", fg.c_str());
-    else ImGui::TextUnformatted(fg.c_str());
+    bool changed = DrawQuickSetup();
     ImGui::Spacing();
 
-    if (!ImGui::BeginTabBar("##re2dlss")) return;
-    bool changed = false;
+    if (!ImGui::BeginTabBar("##re2dlss")) {
+        if (changed) SaveSettings();
+        return;
+    }
     if (ImGui::BeginTabItem("Settings")) {
         ImGui::SeparatorText("Upscaling");
         changed |= ImGui::Checkbox("Upscaling (F9)", &g_set.enabled);
@@ -2771,6 +2977,7 @@ void UpscalerOverlay() {
 
 void UpscalerInit() {
     LoadSettings();
+    lighting::LoadSettings();
     reshade::register_event<reshade::addon_event::init_command_list>(&OnInitList);
     reshade::register_event<reshade::addon_event::destroy_command_list>(&OnDestroyList);
     reshade::register_event<reshade::addon_event::reset_command_list>(&OnResetList);

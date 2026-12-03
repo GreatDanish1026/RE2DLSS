@@ -1962,25 +1962,54 @@ void UnregisterFrameGen() {
     RemoveInputProbe();
 }
 
+namespace {
+// One list for both technologies (two dropdowns let the technology be missed): Off, DLSS 2x / 3x /
+// 4x / Dynamic (FrameGenTech 0, FrameGenMode 1-4), FSR 2x (FrameGenTech 1, FrameGenMode 1).
+const char* const kChoices[] = {"Off", "DLSS 2x", "DLSS 3x", "DLSS 4x", "DLSS Dynamic", "FSR 2x"};
+}  // namespace
+
+int FrameGenChoice() { return g_set.mode == kOff ? 0 : g_set.tech == kTechFsr ? 5 : g_set.mode; }
+
+const char* FrameGenChoiceName(int choice) { return choice >= 0 && choice < 6 ? kChoices[choice] : "?"; }
+
+void FrameGenSetChoice(int choice) {
+    if (choice < 0 || choice > 5) return;
+    if (choice == 5) g_set.tech = kTechFsr, g_set.mode = k2x;
+    else if (choice > 0) g_set.tech = kTechDlss, g_set.mode = choice;
+    else g_set.mode = kOff;
+    g_set.enabled = g_set.mode != kOff;
+    reshade::set_config_value(nullptr, RD_PRODUCT, "FrameGenMode", g_set.mode);
+    reshade::set_config_value(nullptr, RD_PRODUCT, "FrameGenTech", g_set.tech);
+    Log("settings: frame generation %s", kChoices[choice]);
+}
+
+int FrameGenQuickChoices(int* ids) {
+    int n = 0;
+    ids[n++] = 0;
+    ids[n++] = 1;  // DLSS 2x (an RTX 40/50 is needed: otherwise the status line says why it isn't running)
+    {
+        std::lock_guard<std::recursive_mutex> lock(g_mutex);
+        // The multipliers the GPU reports (RTX 50: 3x, 4x, Dynamic); known once frame generation started.
+        if (g_capsKnown && g_maxFrames >= 2) ids[n++] = 2;
+        if (g_capsKnown && g_maxFrames >= 3) ids[n++] = 3;
+        if (g_capsKnown && g_dynamicSupported) ids[n++] = 4;
+    }
+    ids[n++] = 5;  // FSR 2x
+    const int cur = FrameGenChoice();
+    bool listed = false;
+    for (int i = 0; i < n; ++i) listed |= ids[i] == cur;
+    if (!listed) ids[n++] = cur;  // a choice from the ini stays visible
+    return n;
+}
+
 void DrawFrameGenSettings() {
     ImGui::SeparatorText("Frame generation");
-    // One list for both technologies (two dropdowns let the technology be missed): Off, DLSS 2x / 3x /
-    // 4x / Dynamic (FrameGenTech 0, FrameGenMode 1-4), FSR 2x (FrameGenTech 1, FrameGenMode 1).
-    static const char* const kChoices[] = {"Off", "DLSS 2x", "DLSS 3x", "DLSS 4x", "DLSS Dynamic", "FSR 2x"};
-    int choice = g_set.mode == kOff ? 0 : g_set.tech == kTechFsr ? 5 : g_set.mode;
+    int choice = FrameGenChoice();
     ImGui::BeginDisabled(!kTsrMapped);
     ImGui::SetNextItemWidth(ControlWidth());
     const bool picked = ImGui::Combo("Frame generation##framegen", &choice, kChoices, 6);
     ImGui::EndDisabled();
-    if (picked) {
-        if (choice == 5) g_set.tech = kTechFsr, g_set.mode = k2x;
-        else if (choice > 0) g_set.tech = kTechDlss, g_set.mode = choice;
-        else g_set.mode = kOff;
-        g_set.enabled = g_set.mode != kOff;
-        reshade::set_config_value(nullptr, RD_PRODUCT, "FrameGenMode", g_set.mode);
-        reshade::set_config_value(nullptr, RD_PRODUCT, "FrameGenTech", g_set.tech);
-        Log("settings: frame generation %s", kChoices[choice]);
-    }
+    if (picked) FrameGenSetChoice(choice);
     Help("DLSS: NVIDIA's frame generation, RTX 40 and 50 series. 2x, 3x and 4x add 1, 2 or 3 generated frames per "
          "rendered frame (3x and 4x need an RTX 50); Dynamic picks the multiplier to reach the display's refresh "
          "rate. Uses NVIDIA Reflex for low latency.\n\nFSR: AMD's frame generation, any DirectX 12 graphics card "

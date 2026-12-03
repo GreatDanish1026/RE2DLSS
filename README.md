@@ -97,10 +97,26 @@ with it.
   Advanced also shows the surface pictures Ray
   Reconstruction gets (colour, reflectivity, normals, roughness). Without ray tracing it uses
   Super Resolution.
+- **Lighting: path tracing, ray tracing or raster** (Quick setup; default: the game's own setting).
+  Path tracing is the engine's built-in pure path tracer (`via.render.ExperimentalRayTrace`, the one
+  REFramework's Graphics > Ray Tracing Tweaks turns on); the bundled `RE2DLSS.lua` switches it, so
+  turn REFramework's own Ray Tracing Tweaks off. Keep the game's Ray Tracing option on for path
+  tracing. **Ray Reconstruction denoises the path traced image**: the path tracer replaces the game's
+  ray tracing chain, so RE2DLSS takes Ray Reconstruction's G-buffer from the path tracing pass
+  instead (`RrPathTracing=1`, on by default). Choosing path or ray tracing with DLSS switches Ray
+  Reconstruction on. **Path tracing quality**: Fast (1 bounce, 1 sample per pixel), Balanced
+  (2 bounces, 1 sample), High (2 bounces, 2 samples, default) or Ultra (3, 2); each is its own shader in the game
+  and all are recognised. RTX 4090 at 5120x1440, DLSS Quality + Ray Reconstruction + DLSS frame
+  generation 2x: about 115 fps with path tracing Balanced, 130 with Fast, in the police station hall.
+- **Quick setup** (top of RE2DLSS's menu, above the tabs): Upscaler, Lighting and Frame generation in
+  three dropdowns, on the same settings as the detailed controls (frame generation lists the multipliers
+  the card reports).
 
 Settings are in REFramework's menu (Insert key) under **RE2DLSS**: what's running at the top, then
 Settings, Status and Advanced tabs. They're saved in `RE2DLSS.ini` next to `re2.exe` (2.0 copies
-1.x's settings from `ReShade.ini`'s `[RE2DLSS]` section the first time).
+1.x's settings from `ReShade.ini`'s `[RE2DLSS]` section the first time). Lighting keys: `Lighting`
+(-1 the game's setting, 0 raster, 1 ray tracing, 2 path tracing), `PathTracingQuality` (0-3),
+`RrPathTracing`.
 
 ## Install
 
