@@ -96,12 +96,17 @@ if ($Install) {
 }
 
 if ($Package) {
+    # REFramework nightly (third_party\reframework\SOURCE.md): the stable release crashes with frame generation.
+    $refw = "$root\third_party\reframework\dinput8.dll"
+    if (-not (Test-Path $refw)) { throw "dinput8.dll not found in third_party\reframework (see SOURCE.md there)" }
     $version = [regex]::Match((Get-Content "$root\src\version.h" -Raw), 'RD_VERSION "([^"]+)"').Groups[1].Value
     $stage = "$root\bin\release\RE2DLSS-$version"
     $mod = "$stage\RE2DLSS"
     if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
     New-Item -ItemType Directory -Force "$mod\RE2DLSS-licenses" | Out-Null
     Copy-Runtime $mod
+    Copy-Item $refw $mod
+    Copy-Item "$root\third_party\reframework\LICENSE.txt" "$mod\RE2DLSS-licenses\REFramework-LICENSE.txt"
     Copy-Item "$root\README.md" "$mod\RE2DLSS-README.md"
     Copy-Item "$root\THIRD_PARTY_NOTICES.txt" "$mod\RE2DLSS-THIRD_PARTY_NOTICES.txt"
     Copy-Item "$root\LICENSE" "$mod\RE2DLSS-licenses\RE2DLSS-LICENSE.txt"
@@ -116,7 +121,7 @@ if ($Package) {
     @(
         "name=RE2DLSS - DLSS, FSR 3/4 and frame generation for Resident Evil 2",
         "version=v$version",
-        "description=Replaces the game's TAA with NVIDIA DLSS or AMD FSR 3.1 / FSR 4: native anti-aliasing (DLAA), or upscaling with the game's bloom, tonemapping (RenoDX HDR works) and HUD on top at full resolution; adds DLSS or FSR frame generation, and DLSS Ray Reconstruction for the ray-traced reflections and lighting. DLSS needs an NVIDIA RTX card (frame generation RTX 40/50); FSR runs on any DirectX 12 GPU. 2.0: a REFramework plugin, ReShade no longer needed (uninstall RE2DLSS 1.x first). Settings: REFramework's menu (Insert), RE2DLSS; F9 switches upscaling on and off.",
+        "description=Replaces the game's TAA with NVIDIA DLSS or AMD FSR 3.1 / FSR 4: native anti-aliasing (DLAA), or upscaling with the game's bloom, tonemapping (RenoDX HDR works) and HUD on top at full resolution; adds DLSS or FSR frame generation, and DLSS Ray Reconstruction for the ray-traced reflections and lighting. DLSS needs an NVIDIA RTX card (frame generation RTX 40/50); FSR runs on any DirectX 12 GPU. 2.0: a REFramework plugin, ReShade no longer needed (uninstall RE2DLSS 1.x first). Includes REFramework (nightly build: the stable release crashes with frame generation). Settings: REFramework's menu (Insert), RE2DLSS; F9 switches upscaling on and off.",
         "author=GreatDanish"
     ) | Set-Content "$mod\modinfo.ini" -Encoding ascii
 
