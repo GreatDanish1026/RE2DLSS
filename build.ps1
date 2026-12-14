@@ -108,6 +108,7 @@ if ($Package) {
     Copy-Item $refw $mod
     Copy-Item "$root\third_party\reframework\LICENSE.txt" "$mod\RE2DLSS-licenses\REFramework-LICENSE.txt"
     Copy-Item "$root\README.md" "$mod\RE2DLSS-README.md"
+    if ($version -like "*-test*") { Copy-Item "$root\docs\AGILITY-TEST.md" "$mod\RE2DLSS-TEST-README.md" }
     Copy-Item "$root\THIRD_PARTY_NOTICES.txt" "$mod\RE2DLSS-THIRD_PARTY_NOTICES.txt"
     Copy-Item "$root\LICENSE" "$mod\RE2DLSS-licenses\RE2DLSS-LICENSE.txt"
     Copy-Item "$root\third_party\dlss\LICENSE.txt" "$mod\RE2DLSS-licenses\NVIDIA-DLSS-LICENSE.txt"
