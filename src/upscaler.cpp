@@ -90,6 +90,10 @@ constexpr uint32_t kSharpenPs = 2;            // Sharpness_PS: not used in RE2
 constexpr bool kSharpenOptional = true;
 constexpr uint32_t kFinalCs = 0xa2614017;    // CAS_CS: FidelityFX CAS, stretches (and sharpens) to output size, u0
 constexpr uint32_t kOutputPs = 0x6769b8ed;   // the HUD texture (t0) -> back buffer (RenoDX's HDR output)
+// With the game's HDR off (re2_config.ini [Display] HDRmode=1: the key is inverted) the game outputs
+// through this pass to an rgba8 back buffer instead, same t0 HUD texture (found by MiguelAlonso1, PR #8).
+constexpr uint32_t kOutputPsSdr = 0x4c385ccd;
+bool IsOutputPs(uint32_t id) { return id == kOutputPs || id == kOutputPsSdr; }
 constexpr int kToggleHotkey = VK_F9;
 
 // SceneInfo (cb0 of the TAA and tonemap shaders), as float indices.
@@ -2508,7 +2512,7 @@ bool UpscalerOnDraw(command_list* cl, uint32_t vertices, uint32_t instances) {
         GiveFrameGen(cl, *s);
         return replaced;
     }
-    if (id == kOutputPs) NoteOutputPass(cl, *s, vertices, instances);
+    if (IsOutputPs(id)) NoteOutputPass(cl, *s, vertices, instances);
     if (!g_set.enabled) return false;
     switch (id) {
         case kBloomPs: OnBloom(cl, *s); return false;

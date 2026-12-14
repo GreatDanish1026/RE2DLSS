@@ -1,4 +1,4 @@
-# RE2DLSS 2.0.3
+# RE2DLSS 2.0.4
 
 REFramework plugin for **Resident Evil 2** (DirectX 12) that replaces the game's TAA
 with **NVIDIA DLSS** or **AMD FSR 3.1 / FSR 4**, and adds **DLSS or FSR frame generation** and
@@ -15,6 +15,10 @@ with it.
 
 ## What's new in 2.0
 
+- **2.0.4**: the render resolution no longer flips back and forth when something else changes the
+  game's render scale (thanks colardocookie); a warning when the game's FidelityFX Super Resolution
+  overrides it; Ray Reconstruction logs when and why it stops; frame generation fixed with the game's
+  HDR off (thanks MiguelAlonso1).
 - **2.0.3**: works with REFramework's stable release v1.5.9.1 too, and REFramework now comes
   with RE2DLSS.
   - **REFramework included** (nightly build 01467, `dinput8.dll`): the stable release v1.5.9.1
@@ -121,7 +125,7 @@ Settings, Status and Advanced tabs. They're saved in `RE2DLSS.ini` next to `re2.
 `RE2DLSS.addon64` and `reframework\plugins\RE2DLSS_Reflex.dll`). While `RE2DLSS.addon64` is still
 there, 2.0 stays off and says so in its menu section, so the two never run together.
 
-**With Fluffy Mod Manager**: put `RE2DLSS-2.0.3.zip` in Fluffy Mod Manager's `Games\RE2R\Mods`
+**With Fluffy Mod Manager**: put `RE2DLSS-2.0.4.zip` in Fluffy Mod Manager's `Games\RE2R\Mods`
 folder (or drag it onto the manager) and enable it. It installs into the game folder:
 
 - `reframework\plugins\RE2DLSS.dll` (the plugin: everything RE2DLSS does, including Reflex's
