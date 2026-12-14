@@ -39,6 +39,7 @@
 // The rdx hook layer (src/rdx), in place of ReShade since 2.0.
 reshade::api::device* rdx_GameDevice();
 void rdx_InstallEarly(HMODULE self);
+void rd_AgilityUpgrade();  // agility.cpp
 extern bool rdx_Blocked;  // 1.x still installed (rdx_overlay.cpp shows why nothing runs)
 
 extern "C" __declspec(dllexport) const char* NAME = RD_PRODUCT;
@@ -1080,6 +1081,7 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
                 rdx_Blocked = true;
                 break;
             }
+            rd_AgilityUpgrade();  // newer D3D12 runtime, opt-in (agility.cpp): before anything starts D3D12
             rdx_InstallEarly(module);  // the game's D3D12 calls (REFramework loads us before it makes its device)
             g_veh = AddVectoredExceptionHandler(1, &OnException);
             rd_InstallCrashFilter();

@@ -46,6 +46,8 @@
 
 #include "common.hpp"
 
+bool rd_AgilityOn();  // agility.cpp
+
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -2707,6 +2709,14 @@ void UpscalerOverlay() {
         changed |= ImGui::Checkbox("Use the game's exposure", &g_set.gameExposure);
         Help("Tells DLSS and FSR the picture's real exposure instead of letting them estimate it: steadier "
              "brightness and less ghosting when the lighting changes. DLSS and FSR 3.1 only: FSR 4 measures its own.");
+        {
+            static bool agility = rd_AgilityOn();
+            if (ImGui::Checkbox("Newer Direct3D 12 runtime (experimental, restart)", &agility))
+                reshade::set_config_value(nullptr, RD_PRODUCT, "AgilitySdkUpgrade", agility);
+            Help("For FSR 4 on Windows 10, where AMD's FSR 4 can crash with Windows 10's own Direct3D 12. Copy "
+                 "D3D12Core.dll from Microsoft's DirectX Agility SDK (1.615 or newer) into a folder RE2DLSS_D3D12 "
+                 "next to re2.exe, tick this and restart the game. The log says whether the game used it.");
+        }
         changed |= ImGui::Checkbox("Use the game's effect mask", &g_set.effectMask);
         Help("The mask the game makes for its own anti-aliasing (particles, fire, sparks, other effects): "
              "DLSS and FSR 3.1 trust the current frame more there, against ghosting and smearing.");

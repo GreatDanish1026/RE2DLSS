@@ -44,14 +44,14 @@ $inc = "/I `"$root\src\rdx`" /I `"$obj`" /I `"$root\src`" /I `"$root\third_party
        "/I `"$root\third_party\dlss\include`" /I `"$root\third_party\streamline\include`" " +
        "/I `"$root\third_party\fidelityfx\api\include`" /I `"$root\third_party\fidelityfx\upscalers\include`" " +
        "/I `"$root\third_party\fidelityfx\framegeneration\include`""
-$sources = @("main.cpp", "upscaler.cpp", "dlss.cpp", "fsr.cpp", "framegen.cpp", "fsrfg.cpp", "refplugin.cpp",
+$sources = @("main.cpp", "agility.cpp", "upscaler.cpp", "dlss.cpp", "fsr.cpp", "framegen.cpp", "fsrfg.cpp", "refplugin.cpp",
              "rdx\rdx_events.cpp", "rdx\rdx_track.cpp", "rdx\rdx_api.cpp", "rdx\rdx_hooks.cpp", "rdx\rdx_overlay.cpp") |
            ForEach-Object { "`"$root\src\$_`"" }
 $cmd = (@("call `"$vcvars`" >nul") + $shaders + @(
     ("cl /nologo /c /O2 /MT /W3 /Fo`"$obj\\`" `"$root\src\rdx\rdx_slots.c`""),
     ("cl /nologo /std:c++17 /O2 /EHsc /MT /W3 /MP /D_CRT_SECURE_NO_WARNINGS /DNOMINMAX /DRD_NO_RESHADE $inc /Fo`"$obj\\`" " +
      ($sources -join ' ') + " `"$obj\rdx_slots.obj`" " +
-     "user32.lib advapi32.lib ole32.lib d3d12.lib dxgi.lib `"$root\third_party\dlss\lib\nvsdk_ngx_s.lib`" " +
+     "user32.lib advapi32.lib ole32.lib version.lib d3d12.lib dxgi.lib `"$root\third_party\dlss\lib\nvsdk_ngx_s.lib`" " +
      "/link /DLL /OUT:`"$dll`" /PDB:`"$obj\RE2DLSS.pdb`" /DEBUG /OPT:REF")
 )) -join " && "
 cmd /c $cmd

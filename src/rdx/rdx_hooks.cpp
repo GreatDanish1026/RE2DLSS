@@ -17,6 +17,8 @@
 
 #pragma intrinsic(_ReturnAddress)
 
+void rd_AgilityReport();  // agility.cpp: which D3D12Core.dll the game's device runs on
+
 namespace rdx {
 
 namespace {
@@ -1252,6 +1254,7 @@ HRESULT WINAPI HkD3D12CreateDevice(IUnknown* adapter, D3D_FEATURE_LEVEL fl, REFI
     char vt[MAX_PATH];
     Log("game's D3D12 device %p (created by %s, vtable in %s)", static_cast<void*>(d), strrchr(by, '\\') ? strrchr(by, '\\') + 1 : by,
         ModuleName(*reinterpret_cast<void**>(d), vt));
+    rd_AgilityReport();
     Invoke<addon_event::init_device>(Dev());
     return hr;
 }
