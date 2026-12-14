@@ -1,4 +1,4 @@
-# RE2DLSS 2.0.4
+# RE2DLSS 2.1.0
 
 REFramework plugin for **Resident Evil 2** (DirectX 12) that replaces the game's TAA
 with **NVIDIA DLSS** or **AMD FSR 3.1 / FSR 4**, and adds **DLSS or FSR frame generation** and
@@ -15,6 +15,9 @@ with it.
 
 ## What's new in 2.0
 
+- **2.1.0**: **path tracing with Ray Reconstruction** (experimental): one checkbox switches on the
+  engine's own path tracer, and DLSS Ray Reconstruction denoises it (thanks colardocookie and
+  MiguelAlonso1, who worked out both).
 - **2.0.4**: the render resolution no longer flips back and forth when something else changes the
   game's render scale (thanks colardocookie); a warning when the game's FidelityFX Super Resolution
   overrides it; Ray Reconstruction logs when and why it stops; frame generation fixed with the game's
@@ -99,6 +102,16 @@ with it.
 - **Full-resolution reflections** (off by default, Settings tab): the bundled REFramework script
   makes the game ray trace its reflections at the full render resolution instead of a reduced one:
   sharper reflections, especially with Ray Reconstruction, at a GPU cost.
+- **Path tracing (experimental)** (off by default, Settings tab): the engine's own built-in path
+  tracer (`via.render.ExperimentalRayTrace`, the one REFramework's Ray Tracing Tweaks can turn on)
+  replaces the game's lighting: lighting, shadows and reflections all path traced. The bundled
+  `RE2DLSS.lua` switches it, so leave REFramework's own Ray Tracing Tweaks off, and keep the game's
+  Ray Tracing option on. Nothing in the game denoises it, so with DLSS, Ray Reconstruction is
+  switched on with it and does (the path tracing pass is recognised by what it reads and writes, so
+  every quality level is found). **Path tracing quality**: Fast (1 bounce, 1 sample per pixel),
+  Balanced (2, 1), High (2, 2, default) or Ultra (3, 2). Very demanding; with FSR it stays noisy.
+  Ini keys: `Lighting` (2 path tracing, -1 the game's own), `PathTracingQuality` (0-3). Found and
+  first built by colardocookie (PR #6) and MiguelAlonso1 (PR #8).
 - **Sharpening** (Settings tab, off by default): extra contrast-adaptive sharpening of the upscaled
   image (AMD's RCAS): after DLSS and Ray Reconstruction, or FSR's own for FSR.
 - **Ray Reconstruction** (DLSS only, off by default): with the game's ray tracing on,
@@ -125,7 +138,7 @@ Settings, Status and Advanced tabs. They're saved in `RE2DLSS.ini` next to `re2.
 `RE2DLSS.addon64` and `reframework\plugins\RE2DLSS_Reflex.dll`). While `RE2DLSS.addon64` is still
 there, 2.0 stays off and says so in its menu section, so the two never run together.
 
-**With Fluffy Mod Manager**: put `RE2DLSS-2.0.4.zip` in Fluffy Mod Manager's `Games\RE2R\Mods`
+**With Fluffy Mod Manager**: put `RE2DLSS-2.1.0.zip` in Fluffy Mod Manager's `Games\RE2R\Mods`
 folder (or drag it onto the manager) and enable it. It installs into the game folder:
 
 - `reframework\plugins\RE2DLSS.dll` (the plugin: everything RE2DLSS does, including Reflex's
