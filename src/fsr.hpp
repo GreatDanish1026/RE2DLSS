@@ -54,5 +54,7 @@ void Shutdown();
 std::string Status();
 // "FSR 4.1.2" / "FSR 3.1.6" once a context runs, else "FSR".
 std::string VersionName();
+// True when the active FidelityFX upscaler is FSR 4.
+bool IsFsr4();
 
 }  // namespace fsr

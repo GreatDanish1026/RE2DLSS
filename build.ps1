@@ -37,6 +37,7 @@ $shaders = @(
     "fxc /nologo /T cs_5_1 /E main /O3 /Vn kGuideCs /Fh `"$obj\guide_cs.h`" `"$root\src\guide.hlsl`" >nul",
     "fxc /nologo /T cs_5_1 /E main /O3 /Vn kGuideViewCs /Fh `"$obj\guide_view_cs.h`" `"$root\src\guide_view.hlsl`" >nul",
     "fxc /nologo /T cs_5_1 /E main /O3 /Vn kRcasCs /Fh `"$obj\rcas_cs.h`" `"$root\src\rcas.hlsl`" >nul",
+    "fxc /nologo /T cs_5_1 /E main /O3 /Vn kFsrSanitizeCs /Fh `"$obj\fsr_sanitize_cs.h`" `"$root\src\fsr_sanitize.hlsl`" >nul",
     "fxc /nologo /T cs_5_1 /E main /O3 /Vn kMvFixCs /Fh `"$obj\mvfix_cs.h`" `"$root\src\mvfix.hlsl`" >nul"
 )
 # src\rdx comes first: its reshade.hpp and descriptor_tracking.hpp stand in for ReShade's.

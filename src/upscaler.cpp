@@ -63,6 +63,7 @@
 #include "guide_cs.h"       // kGuideCs: guide.hlsl (Ray Reconstruction guides from the G-buffer)
 #include "guide_view_cs.h"  // kGuideViewCs: guide_view.hlsl (guide debug view)
 #include "rcas_cs.h"        // kRcasCs: rcas.hlsl (sharpening after DLSS)
+#include "fsr_sanitize_cs.h"  // kFsrSanitizeCs: fsr_sanitize.hlsl (strip NaN/Inf before FSR 4)
 #include "mvfix_cs.h"       // kMvFixCs: mvfix.hlsl (motion vectors without the jitter)
 #include "dlss.hpp"
 #include "fsr.hpp"
@@ -1844,6 +1845,81 @@ ID3D12Resource* EffectMask(device* dev, const ListState& s) {
     return reinterpret_cast<ID3D12Resource*>(m.handle);
 }
 
+// ---------------------------------------------------------------- scene colour sanitisation for FSR 4
+//
+// RE2 can leave +Inf or NaN pixels in the scene colour texture at certain camera angles.
+// FSR 4's auto-exposure turns even a single non-finite pixel into an all-NaN output frame
+// (black without sharpening, white with sharpening). Copy into a clean texture of the same
+// format with non-finite pixels zeroed. g_resMutex held.
+Texture g_fsrColor;
+resource_view g_fsrColorUav = {0};
+uint64_t g_fsrColorUavOf = 0;
+pipeline_layout g_fsrColorLayout = {0};
+pipeline g_fsrColorPipe = {0};
+bool g_fsrColorFailed = false;
+
+bool FsrSanitizeReady(device* dev) {
+    if (g_fsrColorPipe.handle) return true;
+    if (g_fsrColorFailed) return false;
+    constant_range c = {};
+    c.count = 4;
+    c.visibility = shader_stage::all_compute;
+    descriptor_range srv = {};
+    srv.count = 1;
+    srv.visibility = shader_stage::all_compute;
+    srv.type = descriptor_type::shader_resource_view;
+    descriptor_range uav = srv;
+    uav.type = descriptor_type::unordered_access_view;
+    const pipeline_layout_param params[3] = {pipeline_layout_param(c), pipeline_layout_param(srv), pipeline_layout_param(uav)};
+    shader_desc cs = {};
+    cs.code = kFsrSanitizeCs;
+    cs.code_size = sizeof(kFsrSanitizeCs);
+    pipeline_subobject sub = {pipeline_subobject_type::compute_shader, 1, &cs};
+    if (!dev->create_pipeline_layout(3, params, &g_fsrColorLayout) ||
+        !dev->create_pipeline(g_fsrColorLayout, 1, &sub, &g_fsrColorPipe)) {
+        g_fsrColorFailed = true;
+        g_fsrColorPipe = {0};
+        Log("couldn't create the FSR 4 colour sanitise shader");
+        return false;
+    }
+    return true;
+}
+
+bool SanitizeColor(command_list* cl, device* dev, resource color, uint32_t w, uint32_t h) {
+    if (!FsrSanitizeReady(dev)) return false;
+    const format cf = format_to_default_typed(dev->get_resource_desc(color).texture.format);
+    const resource_usage usage = resource_usage::unordered_access | resource_usage::shader_resource;
+    if (!Ensure(dev, g_fsrColor, w, h, cf, usage, resource_usage::unordered_access, "FSR colour")) return false;
+    if (g_fsrColorUavOf != g_fsrColor.res.handle) {
+        if (g_fsrColorUav.handle) dev->destroy_resource_view(g_fsrColorUav);
+        g_fsrColorUav = {0};
+        dev->create_resource_view(g_fsrColor.res, resource_usage::unordered_access, resource_view_desc(g_fsrColor.fmt),
+                                  &g_fsrColorUav);
+        g_fsrColorUavOf = g_fsrColor.res.handle;
+    }
+    resource_view colorSrv = {0};
+    if (!g_fsrColorUav.handle ||
+        !dev->create_resource_view(color, resource_usage::shader_resource,
+                                   resource_view_desc(resource_view_type::texture_2d, cf, 0, 1, 0, 1), &colorSrv))
+        return false;
+    Transition(cl, g_fsrColor, resource_usage::unordered_access);
+    const uint32_t p[4] = {w, h, 0, 0};
+    cl->bind_pipeline(pipeline_stage::all_compute, g_fsrColorPipe);
+    cl->push_constants(shader_stage::all_compute, g_fsrColorLayout, 0, 0, 4, p);
+    descriptor_table_update u = {};
+    u.count = 1;
+    u.type = descriptor_type::shader_resource_view;
+    u.descriptors = &colorSrv;
+    cl->push_descriptors(shader_stage::all_compute, g_fsrColorLayout, 1, u);
+    u.type = descriptor_type::unordered_access_view;
+    u.descriptors = &g_fsrColorUav;
+    cl->push_descriptors(shader_stage::all_compute, g_fsrColorLayout, 2, u);
+    cl->dispatch((w + 7) / 8, (h + 7) / 8, 1);
+    Transition(cl, g_fsrColor, resource_usage::shader_resource_non_pixel);
+    dev->destroy_resource_view(colorSrv);
+    return true;
+}
+
 bool OnTaa(command_list* cl, ListState& s) {
     device* dev = cl->get_device();
     const resource depth = PixelSrv(dev, s.graphics, kTaaDepth);
@@ -2037,6 +2113,8 @@ bool OnTaa(command_list* cl, ListState& s) {
         in.metersPerUnit = 1.0f;  // RE Engine: metres
         in.sharpness = g_set.sharpness;
         in.reset = reset;
+        if (fsr::IsFsr4() && SanitizeColor(cl, dev, color, renderW, renderH))
+            in.color = reinterpret_cast<ID3D12Resource*>(g_fsrColor.res.handle);
         ok = fsr::Evaluate(list, in, err);
     }
     if (!ok) {
@@ -2339,9 +2417,14 @@ void DestroyAll(device* dev) {
     g_targetRtvs.clear();
     dlss::Shutdown();
     fsr::Shutdown();
-    for (Texture* t : {&g_x, &g_xs, &g_y, &g_z, &g_hudScene, &g_mv}) Retire(*t);
+    for (Texture* t : {&g_x, &g_xs, &g_y, &g_z, &g_hudScene, &g_mv, &g_fsrColor}) Retire(*t);
     if (g_xUav.handle) dev->destroy_resource_view(g_xUav);
     g_xUav = {0}, g_xUavOf = 0;
+    if (g_fsrColorUav.handle) dev->destroy_resource_view(g_fsrColorUav);
+    g_fsrColorUav = {0}, g_fsrColorUavOf = 0;
+    if (g_fsrColorPipe.handle) dev->destroy_pipeline(g_fsrColorPipe);
+    if (g_fsrColorLayout.handle) dev->destroy_pipeline_layout(g_fsrColorLayout);
+    g_fsrColorPipe = {0}, g_fsrColorLayout = {0}, g_fsrColorFailed = false;
     if (g_mvUav.handle) dev->destroy_resource_view(g_mvUav);
     if (g_velSrv.handle) dev->destroy_resource_view(g_velSrv);
     g_mvUav = {0}, g_mvUavOf = 0, g_velSrv = {0}, g_velSrvOf = 0;
