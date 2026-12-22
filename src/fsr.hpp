@@ -36,6 +36,9 @@ struct Inputs {
 // Loads the FidelityFX runtime next to the game exe (once). False with a reason if FSR can't run.
 bool Init(ID3D12Device* device, std::string& error);
 
+// Whether the runtime selected FSR 4. Call after Init succeeds.
+bool IsFsr4();
+
 // Records FSR on the command list. One context (history) per output size, created when first seen
 // and recreated when the render size grows past it. The inputs must be in the non-pixel shader
 // resource state (or one that includes it) and the output in the unordered access state.

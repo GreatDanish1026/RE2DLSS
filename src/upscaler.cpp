@@ -63,6 +63,7 @@
 #include "guide_cs.h"       // kGuideCs: guide.hlsl (Ray Reconstruction guides from the G-buffer)
 #include "guide_view_cs.h"  // kGuideViewCs: guide_view.hlsl (guide debug view)
 #include "rcas_cs.h"        // kRcasCs: rcas.hlsl (sharpening after DLSS)
+#include "native_guard_cs.h"
 #include "mvfix_cs.h"       // kMvFixCs: mvfix.hlsl (motion vectors without the jitter)
 #include "dlss.hpp"
 #include "fsr.hpp"
@@ -1844,6 +1845,112 @@ ID3D12Resource* EffectMask(device* dev, const ListState& s) {
     return reinterpret_cast<ID3D12Resource*>(m.handle);
 }
 
+// FSR 4 Native AA can produce a solid black or white scene at certain camera angles.
+// Keep a finite FP16 copy of the current scene for recovery before copying to the TAA target.
+struct NativeGuard {
+    Texture scene, result;
+    resource_view sourceSrv = {}, sceneUav = {}, outputUav = {};
+    uint64_t retryFrame = 0;
+    pipeline_layout layout = {};
+    pipeline pipe = {};
+
+    void releaseTextures(device* dev) {
+        if (sceneUav.handle) dev->destroy_resource_view(sceneUav);
+        sceneUav = {0};
+        Retire(scene);
+        Retire(result);
+    }
+
+    bool prepare(device* dev, resource source) {
+        if (g_frame < retryFrame) return false;
+        if (init(dev, source)) return true;
+        // Discard partial allocations without destroying an in-flight pipeline.
+        releaseViews(dev);
+        releaseTextures(dev);
+        retryFrame = g_frame + 120;
+        Log("FSR 4 native AA: guard unavailable, using direct output");
+        return false;
+    }
+
+    bool init(device* dev, resource source) {
+        if (!pipe.handle) {
+            constant_range constants = {};
+            constants.count = 4;
+            constants.visibility = shader_stage::all_compute;
+            descriptor_range srv = {};
+            srv.type = descriptor_type::shader_resource_view;
+            srv.count = 2;
+            srv.visibility = shader_stage::all_compute;
+            descriptor_range uav = srv;
+            uav.count = 1;
+            uav.type = descriptor_type::unordered_access_view;
+            pipeline_layout_param params[] = {pipeline_layout_param(constants), pipeline_layout_param(srv), pipeline_layout_param(uav)};
+            shader_desc cs = {};
+            cs.code = kNativeGuardCs;
+            cs.code_size = sizeof(kNativeGuardCs);
+            pipeline_subobject sub = {pipeline_subobject_type::compute_shader, 1, &cs};
+            if (!layout.handle && !dev->create_pipeline_layout(3, params, &layout)) return false;
+            if (!dev->create_pipeline(layout, 1, &sub, &pipe)) return false;
+        }
+        if (scene.w != g_x.w || scene.h != g_x.h) {
+            releaseTextures(dev);
+            for (Texture* t : {&scene, &result})
+                if (!Ensure(dev, *t, g_x.w, g_x.h, format::r16g16b16a16_float,
+                            resource_usage::unordered_access | resource_usage::shader_resource,
+                            resource_usage::unordered_access, t == &scene ? "Native scene" : "Native result") || !t->srv.handle)
+                    return false;
+            if (!dev->create_resource_view(scene.res, resource_usage::unordered_access, resource_view_desc(scene.fmt), &sceneUav))
+                return false;
+            Log("FSR 4 native AA: FP16 colour guard at %ux%u", g_x.w, g_x.h);
+        }
+
+        // Either resource can be replaced at the same address. RDX copies these CPU
+        // descriptors into the command list's shader-visible heap at each dispatch.
+        const format fmt = format_to_default_typed(dev->get_resource_desc(source).texture.format);
+        return dev->create_resource_view(source, resource_usage::shader_resource,
+                                        resource_view_desc(resource_view_type::texture_2d, fmt, 0, 1, 0, 1), &sourceSrv) &&
+               dev->create_resource_view(g_x.res, resource_usage::unordered_access, resource_view_desc(g_x.fmt), &outputUav);
+    }
+
+    void releaseViews(device* dev) {
+        if (sourceSrv.handle) dev->destroy_resource_view(sourceSrv);
+        if (outputUav.handle) dev->destroy_resource_view(outputUav);
+        sourceSrv = outputUav = {0};
+    }
+
+    void run(command_list* cl, resource_view input, bool check) {
+        Texture& dest = check ? g_x : scene;
+        Transition(cl, dest, resource_usage::unordered_access);
+        if (check) Transition(cl, result, resource_usage::shader_resource_non_pixel);
+        uint32_t params[] = {dest.w, dest.h, check, 0};
+        resource_view views[] = {input, check ? scene.srv : input};
+        cl->bind_pipeline(pipeline_stage::all_compute, pipe);
+        cl->push_constants(shader_stage::all_compute, layout, 0, 0, 4, params);
+        descriptor_table_update u = {};
+        u.type = descriptor_type::shader_resource_view;
+        u.count = 2;
+        u.descriptors = views;
+        cl->push_descriptors(shader_stage::all_compute, layout, 1, u);
+        u.type = descriptor_type::unordered_access_view;
+        u.count = 1;
+        u.descriptors = check ? &outputUav : &sceneUav;
+        cl->push_descriptors(shader_stage::all_compute, layout, 2, u);
+        cl->dispatch((dest.w + 7) / 8, (dest.h + 7) / 8, 1);
+        if (!check) {
+            Transition(cl, scene, resource_usage::shader_resource_non_pixel);
+            Transition(cl, result, resource_usage::unordered_access);
+        }
+    }
+
+    void destroy(device* dev) {
+        releaseViews(dev);
+        releaseTextures(dev);
+        if (pipe.handle) dev->destroy_pipeline(pipe);
+        if (layout.handle) dev->destroy_pipeline_layout(layout);
+        *this = {};
+    }
+} g_native;
+
 bool OnTaa(command_list* cl, ListState& s) {
     device* dev = cl->get_device();
     const resource depth = PixelSrv(dev, s.graphics, kTaaDepth);
@@ -1899,6 +2006,10 @@ bool OnTaa(command_list* cl, ListState& s) {
     const uint32_t outW = upscale ? g_outW : td.texture.width, outH = upscale ? g_outH : td.texture.height;
     const resource_usage usage = resource_usage::unordered_access | resource_usage::copy_source |
                                  resource_usage::shader_resource | resource_usage::render_target;
+    const bool nativeFsr4 = tech == Tech::Fsr && renderW == g_outW && renderH == g_outH &&
+                            renderW == outW && renderH == outH && td.texture.format == format::r11g11b10_float &&
+                            fsr::IsFsr4();
+    if (!nativeFsr4 && g_native.scene.res.handle) g_native.releaseTextures(dev);
     if (!Ensure(dev, g_x, outW, outH, td.texture.format, usage, resource_usage::unordered_access, "DLSS output")) {
         Fail("no DLSS output texture");
         return false;
@@ -2037,7 +2148,18 @@ bool OnTaa(command_list* cl, ListState& s) {
         in.metersPerUnit = 1.0f;  // RE Engine: metres
         in.sharpness = g_set.sharpness;
         in.reset = reset;
+        // The same compute-readable TAA colour input as the direct FSR dispatch.
+        const bool guard = nativeFsr4 && g_native.prepare(dev, color);
+        if (guard) {
+            g_native.run(cl, g_native.sourceSrv, false);
+            in.color = reinterpret_cast<ID3D12Resource*>(g_native.scene.res.handle);
+            in.output = reinterpret_cast<ID3D12Resource*>(g_native.result.res.handle);
+        }
         ok = fsr::Evaluate(list, in, err);
+        if (guard) {
+            if (ok) g_native.run(cl, g_native.result.srv, true);
+            g_native.releaseViews(dev);
+        }
     }
     if (!ok) {
         Restore(cl, s);
@@ -2339,6 +2461,7 @@ void DestroyAll(device* dev) {
     g_targetRtvs.clear();
     dlss::Shutdown();
     fsr::Shutdown();
+    g_native.destroy(dev);
     for (Texture* t : {&g_x, &g_xs, &g_y, &g_z, &g_hudScene, &g_mv}) Retire(*t);
     if (g_xUav.handle) dev->destroy_resource_view(g_xUav);
     g_xUav = {0}, g_xUavOf = 0;

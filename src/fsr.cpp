@@ -243,6 +243,13 @@ bool Init(ID3D12Device* device, std::string& error) {
     return true;
 }
 
+bool IsFsr4() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    // The provider name is available after the first dispatch. Before that, use the
+    // same runtime selection as the exposure path.
+    return g_ready && (g_version.empty() ? g_fsr4 : g_version.rfind("FSR 4.", 0) == 0);
+}
+
 bool Evaluate(ID3D12GraphicsCommandList* list, const Inputs& given, std::string& error) {
     std::lock_guard<std::mutex> lock(g_mutex);
     Inputs in = given;
@@ -360,6 +367,7 @@ void Shutdown() {
     g_module = nullptr;
     g_ffx = {};
     g_ready = false;
+    g_version.clear();
     g_initTried = false;
     g_device = nullptr;
 }
